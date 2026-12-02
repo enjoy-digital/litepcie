@@ -172,6 +172,15 @@ or a `last` of the user stream (see below). The stream from user logic fills the
 then sends the request header and its payload without a gap. The FIFO holds four requests of 512
 bytes. The class is `LitePCIeDMAWriter`.
 
+A target using a PHY that transmits raw TLP headers can connect
+`dma.writer.add_tph(enable, steering_tag)` to its TPH Requester configuration. Assert
+`enable` only after the host enables basic TPH and programs a valid 8-bit steering tag.
+Provide both signals in the writer's clock domain. Each split Memory Write samples them
+before its first beat. An enabled write carries the Target processing hint (host access)
+and the steering tag. With the input disabled the writer emits ordinary writes. The
+data-path hook applies to this writer only. The target supplies the PCIe capability and
+steering table, and the host driver selects the tag.
+
 The Writer raises its interrupt when the last request of a descriptor leaves, unless the
 descriptor disables it. While the Writer is disabled, it accepts and drops the user stream, and
 its FIFO and splitter stay in reset.

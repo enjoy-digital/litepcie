@@ -765,6 +765,14 @@ class LitePCIeDMAWriter(LiteXModule):
             )
         ]
 
+    def add_tph(self, enable, steering_tag):
+        """Use a negotiated basic TPH steering tag on this writer's Memory Writes."""
+        # Sample in IDLE so that a stalled or multi-beat request keeps one header.
+        self.sync += If(self.fsm.ongoing("IDLE"),
+            self.port.source.tph.eq(enable),
+            self.port.source.steering_tag.eq(steering_tag),
+        )
+
 # LitePCIeDMALoopback ------------------------------------------------------------------------------
 
 class LitePCIeDMALoopback(LiteXModule):

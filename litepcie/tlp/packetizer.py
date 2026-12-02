@@ -608,6 +608,15 @@ class LitePCIeTLPPacketizer(LiteXModule):
         if "REQUEST" in capabilities:
             self.tlp_req = tlp_req = stream.Endpoint(tlp_request_layout(data_width))
 
+            # A hinted Memory Write carries the steering tag in DW1 and PH in the low address
+            # bits (DW2 for a 3-DW header, DW3 for a 4-DW header). 0b10 means Target (host).
+            address = Signal.like(req_sink.adr)
+            self.comb += [
+                tlp_req.th.eq(req_sink.we & req_sink.tph & ~req_is_cfg),
+                address.eq(req_sink.adr),
+                If(tlp_req.th, address[:2].eq(0b10)),
+            ]
+
             request_be = Signal(data_width//8)
             self.comb += request_be.eq(2**(data_width//8)-1)
             dwords_per_beat = data_width//32
@@ -635,7 +644,7 @@ class LitePCIeTLPPacketizer(LiteXModule):
                 ).Else(
                     tlp_req.fmt.eq(fmt_dict["mem_rd32"]),
                 ),
-                tlp_req.address.eq(req_sink.adr),
+                tlp_req.address.eq(address),
             ]
 
             # On Ultrascale(+) / 256/512-bit, force to 64-bit (for 4DWs format).
@@ -650,8 +659,8 @@ class LitePCIeTLPPacketizer(LiteXModule):
                     If((req_sink.adr[32:] != 0) | force_64b,
                         # Address's MSB on DW2, LSB on DW3 with 64-bit addressing: Requires swap due to
                         # Packetizer's behavior.
-                        tlp_req.address[:32].eq(req_sink.adr[32:]),
-                        tlp_req.address[32:].eq(req_sink.adr[:32]),
+                        tlp_req.address[:32].eq(address[32:]),
+                        tlp_req.address[32:].eq(address[:32]),
                         If(req_sink.we,
                             tlp_req.fmt.eq(fmt_dict["mem_wr64"]),
                         ).Else(
@@ -663,7 +672,7 @@ class LitePCIeTLPPacketizer(LiteXModule):
                 # Address width is 32 bits but we force issuing 4DWs TLP
                 self.comb += [
                     tlp_req.address[:32].eq(Constant(0, 32)),
-                    tlp_req.address[32:].eq(req_sink.adr[:32]),
+                    tlp_req.address[32:].eq(address[:32]),
                     If(req_sink.we,
                         tlp_req.fmt.eq(fmt_dict["mem_wr64"]),
                     ).Else(
@@ -679,7 +688,7 @@ class LitePCIeTLPPacketizer(LiteXModule):
                 tlp_req.length.eq(req_sink.len),
 
                 tlp_req.requester_id.eq(req_sink.req_id),
-                tlp_req.tag.eq(req_sink.tag),
+                tlp_req.tag.eq(Mux(tlp_req.th, req_sink.steering_tag, req_sink.tag)),
                 If(req_sink.len > 1,
                     tlp_req.last_be.eq(0xf)
                 ).Else(

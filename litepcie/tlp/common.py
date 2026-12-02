@@ -117,6 +117,7 @@ tlp_request_header_fields = {
     "fmt"          : HeaderField(byte=0*4, offset=29, width= 2), # Format.
     "type"         : HeaderField(byte=0*4, offset=24, width= 5), # Type.
     "tc"           : HeaderField(byte=0*4, offset=20, width= 3), # Traffic Class.
+    "th"           : HeaderField(byte=0*4, offset=16, width= 1), # TLP Processing Hint present.
     "td"           : HeaderField(byte=0*4, offset=15, width= 1), # TLP Digest.
     "ep"           : HeaderField(byte=0*4, offset=14, width= 1), # Poisoned TLP.
     "attr"         : HeaderField(byte=0*4, offset=12, width= 2), # Attributes.
