@@ -10,6 +10,7 @@ from shutil import which
 import subprocess
 
 from migen import *
+from migen.fhdl.simplify import MemoryToArray
 
 from litex.gen import *
 
@@ -26,7 +27,7 @@ class GW5APCIEPHY(LiteXModule):
     qword_aligned = False
 
     def __init__(self, platform, pads, nlanes=1, data_width=256, pcie_data_width=256, cd="sys",
-        bar0_size=0x100000):
+        bar0_size=0x100000, cdc_with_bram=True, cdc_depth=16):
         # Streams ---------------------------------------------------------------------------------
         self.sink   = stream.Endpoint(phy_layout(data_width))
         self.source = stream.Endpoint(phy_layout(data_width))
@@ -112,10 +113,14 @@ class GW5APCIEPHY(LiteXModule):
         tl_tx_data       = Signal(pcie_data_width)
         tl_tx_valid      = Signal(8)
 
-        self.tx_datapath = PHYTXDatapath(
+        tx_datapath = PHYTXDatapath(
             core_data_width = data_width,
             pcie_data_width = pcie_data_width,
-            clock_domain    = cd)
+            clock_domain    = cd,
+            cdc_depth       = cdc_depth)
+        # The shallow CDC storage can use registers when BSRAM pulse-width
+        # requirements are more restrictive than the fabric timing limits.
+        self.tx_datapath = tx_datapath if cdc_with_bram else MemoryToArray()(tx_datapath)
         s_axis_tx = self.tx_datapath.source
         self.comb += [
             self.sink.connect(self.tx_datapath.sink),
@@ -130,10 +135,12 @@ class GW5APCIEPHY(LiteXModule):
         tl_rx_data       = Signal(pcie_data_width)
         tl_rx_valid      = Signal(8)
 
-        self.rx_datapath = PHYRXDatapath(
+        rx_datapath = PHYRXDatapath(
             core_data_width = data_width,
             pcie_data_width = pcie_data_width,
-            clock_domain    = cd)
+            clock_domain    = cd,
+            cdc_depth       = cdc_depth)
+        self.rx_datapath = rx_datapath if cdc_with_bram else MemoryToArray()(rx_datapath)
         m_axis_rx = self.rx_datapath.sink
         self.comb += [
             self.rx_datapath.source.connect(self.source),
