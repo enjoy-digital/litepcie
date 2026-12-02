@@ -47,8 +47,9 @@ def configuration_layout(data_width, address_width=32):
         ("bus_number",       8), # Configuration Bus number.
         ("device_no",        5), # Configuration Device number.
         ("func",             3), # Configuration Function number.
-        ("ext_reg",          3), # Configuration Extended Register.
+        ("ext_reg",          4), # Configuration Extended Register.
         ("register_no",      6), # Configuration Register number.
+        ("first_be",         4), # Configuration write byte enables.
         ("tag",              8), # Configuration tag.
 
         # Data Stream.
@@ -90,7 +91,7 @@ def request_layout(data_width, address_width=32, with_configuration=False):
             ("bus_number",   8),
             ("device_no",    5),
             ("func",         3),
-            ("ext_reg",      3),
+            ("ext_reg",      4),
             ("register_no",  6),
         ]
 
@@ -108,6 +109,7 @@ def completion_layout(data_width, address_width=32):
         ("byte_count",      12), # Remaining Completion Byte Count.
         ("end",              1), # Completion end (Current packet is the last).
         ("err",              1), # Completion error.
+        ("no_data",          1), # Successful Completion without data.
         ("tag",              8), # Completion tag.
 
         # Data Stream.

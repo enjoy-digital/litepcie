@@ -759,12 +759,12 @@ class LitePCIeTLPPacketizer(LiteXModule):
                 tlp_cmp.attr.eq(cmp_sink.attr),
 
                 tlp_cmp.completer_id.eq(cmp_sink.cmp_id),
-                If(cmp_sink.err,
+                If(cmp_sink.err | cmp_sink.no_data,
                     tlp_cmp.type.eq(type_dict["cpl"]),
                     tlp_cmp.fmt.eq( fmt_dict["cpl"]),
-                    tlp_cmp.status.eq(cpl_dict["ur"]),
+                    tlp_cmp.status.eq(Mux(cmp_sink.err, cpl_dict["ur"], cpl_dict["sc"])),
                     tlp_cmp.length.eq(0),
-                    tlp_cmp.byte_count.eq(0),
+                    tlp_cmp.byte_count.eq(Mux(cmp_sink.err, 0, cmp_sink.byte_count)),
                     tlp_cmp.lower_address.eq(0),
                     tlp_cmp.be.eq(0),
                 ).Else(

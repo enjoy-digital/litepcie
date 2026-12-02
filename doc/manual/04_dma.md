@@ -178,8 +178,19 @@ A target using a PHY that transmits raw TLP headers can connect
 Provide both signals in the writer's clock domain. Each split Memory Write samples them
 before its first beat. An enabled write carries the Target processing hint (host access)
 and the steering tag. With the input disabled the writer emits ordinary writes. The
-data-path hook applies to this writer only. The target supplies the PCIe capability and
-steering table, and the host driver selects the tag.
+data-path hook applies to this writer only. The host driver selects the tag.
+
+On a 7-Series endpoint, `S7PCIEPHY(..., with_tph=True)` exposes a TPH Requester
+extended capability with one Device Specific steering entry. Connect its configuration
+to the writer that owns that entry:
+
+```python
+dma.writer.add_tph(endpoint.tph.enable, endpoint.tph.steering_tag)
+```
+
+The requester resets to disabled. The host can set the tag with the DMA writer idle
+and enable basic TPH in Device Specific mode. This implementation uses the same
+7-Series extended configuration interface as PTM, so choose one per endpoint.
 
 The Writer raises its interrupt when the last request of a descriptor leaves, unless the
 descriptor disables it. While the Writer is disabled, it accepts and drops the user stream, and
