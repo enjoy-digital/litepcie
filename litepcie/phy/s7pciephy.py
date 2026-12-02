@@ -22,6 +22,7 @@ from litepcie.phy.common import *
 class S7PCIEPHY(LiteXModule):
     endianness      = "big"
     qword_aligned   = False
+    ext_cfg_base    = 0x6b # First user-implemented extended configuration DWORD.
     gt_channel_path = {
         "gtp": "gtp_channel.gtpe2_channel_i",
         "gtx": "gtx_channel.gtxe2_channel_i",
@@ -41,6 +42,7 @@ class S7PCIEPHY(LiteXModule):
         mmcm_clk250_buf              = "bufg",
         mmcm_speedgrade              = -2,
         pclk_mux_direct_from_mmcm    = False,
+        with_tph                     = False,
     ):
         # Streams ----------------------------------------------------------------------------------
         self.sink   = stream.Endpoint(phy_layout(data_width))
@@ -82,6 +84,12 @@ class S7PCIEPHY(LiteXModule):
         self.refclk_freq      = refclk_freq
         self.msi_type         = msi_type
         self.with_ptm         = with_ptm
+        self.with_tph         = with_tph
+        if with_tph:
+            if with_ptm or mode != "Endpoint":
+                raise ValueError("TPH requires a 7-Series Endpoint with a free extended capability interface")
+            self.tph_reset = Signal()
+            self.specials += MultiReg(ResetSignal("pcie"), self.tph_reset, odomain=cd, reset=1)
 
         # Optional local Configuration Management interface (pcie clock domain), exposed with the
         # same signal names as USPPCIEPHY so PHY-agnostic users (e.g. LiteNVMe's RootCfgMgmt) can
@@ -688,10 +696,10 @@ class S7PCIEPHY(LiteXModule):
                 })
 
             # Extended Capabilities Registers.
-            if self.with_ptm:
+            if self.with_ptm or self.with_tph:
                 config.update({
                     "EXT_PCI_CFG_Space"      : True,
-                    "EXT_PCI_CFG_Space_Addr" : "6B", # 0x1AC.
+                    "EXT_PCI_CFG_Space_Addr" : f"{self.ext_cfg_base:02X}", # DWORD address.
                 })
 
             # RootPort mode.

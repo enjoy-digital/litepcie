@@ -475,6 +475,7 @@ class LitePCIeTLPDepacketizer(LiteXModule):
                 conf_source.func.eq(tlp_conf.func),
                 conf_source.ext_reg.eq(tlp_conf.ext_reg),
                 conf_source.register_no.eq(tlp_conf.register_no),
+                conf_source.first_be.eq(tlp_conf.first_be),
                 conf_source.tag.eq(tlp_conf.tag),
                 conf_source.dat.eq(tlp_conf.dat)
             ]

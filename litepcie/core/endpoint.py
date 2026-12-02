@@ -13,6 +13,7 @@ from litex.soc.interconnect.csr import *
 from litepcie.tlp.depacketizer import LitePCIeTLPDepacketizer
 from litepcie.tlp.packetizer   import LitePCIeTLPPacketizer
 from litepcie.core.crossbar    import LitePCIeCrossbar
+from litepcie.frontend.tph     import LitePCIeTPHCapability
 
 # LitePCIe Endpoint --------------------------------------------------------------------------------
 
@@ -38,6 +39,8 @@ class LitePCIeEndpoint(LiteXModule):
         if with_ptm:
             optional_packetizer_capabilities   = ["PTM"]
             optional_depacketizer_capabilities = ["PTM", "CONFIGURATION"]
+        if getattr(phy, "with_tph", False):
+            optional_depacketizer_capabilities += ["CONFIGURATION"]
         if with_configuration:
             optional_packetizer_capabilities += ["CONFIGURATION"]
             if "CONFIGURATION" not in optional_depacketizer_capabilities:
@@ -120,6 +123,13 @@ class LitePCIeEndpoint(LiteXModule):
             with_configuration   = with_configuration,
         )
         self.tlp_ctrl_rst = crossbar.tlp_ctrl_rst
+
+        if getattr(phy, "with_tph", False):
+            self.tph = ResetInserter()(LitePCIeTPHCapability(
+                depacketizer.conf_source,
+                crossbar.get_slave_port(address_decoder=lambda a: 0).source,
+                phy.id, phy.ext_cfg_base))
+            self.comb += self.tph.reset.eq(phy.tph_reset)
 
         # Slave: HOST initiates the transactions ---------------------------------------------------
 
