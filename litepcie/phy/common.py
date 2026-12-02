@@ -84,7 +84,7 @@ class PHYRX128BMarkerDecoder(Module):
 # TX Datapath --------------------------------------------------------------------------------------
 
 class PHYTXDatapath(Module):
-    def __init__(self, core_data_width, pcie_data_width, clock_domain, with_packet_buffer=False):
+    def __init__(self, core_data_width, pcie_data_width, clock_domain, with_packet_buffer=False, cdc_depth=16):
         self.sink   = sink   = stream.Endpoint(phy_layout(core_data_width))
         self.source = source = stream.Endpoint(phy_layout(pcie_data_width))
 
@@ -111,7 +111,7 @@ class PHYTXDatapath(Module):
                 cd_from         = clock_domain,
                 cd_to           = "pcie",
                 with_common_rst = True,
-                depth           = 16,
+                depth           = cdc_depth,
             )
             converter  = stream.StrideConverter(phy_layout(core_data_width), phy_layout(pcie_data_width))
             converter  = ClockDomainsRenamer("pcie")(converter)
@@ -187,7 +187,7 @@ class PHYRX128BAligner(Module):
 # RX Datapath --------------------------------------------------------------------------------------
 
 class PHYRXDatapath(Module):
-    def __init__(self, core_data_width, pcie_data_width, clock_domain, with_aligner=False):
+    def __init__(self, core_data_width, pcie_data_width, clock_domain, with_aligner=False, cdc_depth=16):
         self.sink   = sink   = stream.Endpoint(phy_layout(pcie_data_width))
         self.source = source = stream.Endpoint(phy_layout(core_data_width))
 
@@ -212,7 +212,7 @@ class PHYRXDatapath(Module):
                 cd_from         = "pcie",
                 cd_to           = clock_domain,
                 with_common_rst = True,
-                depth           = 16,
+                depth           = cdc_depth,
             )
             pipe_valid = stream.PipeValid(phy_layout(core_data_width))
             pipe_valid = ClockDomainsRenamer(clock_domain)(pipe_valid)
