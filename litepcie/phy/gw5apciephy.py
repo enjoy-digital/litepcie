@@ -85,6 +85,7 @@ class GW5APCIEPHY(LiteXModule):
         # # #
 
         self.nlanes = nlanes
+        self.reset = Signal()
 
         assert nlanes in [1, 4]
         assert data_width in [64, 128, 256]
@@ -100,7 +101,7 @@ class GW5APCIEPHY(LiteXModule):
         self.cd_pcie = ClockDomain()
         self.comb += [
             self.cd_pcie.clk.eq(ClockSignal("crg_pcie")),
-            self.cd_pcie.rst.eq(~pads.rst_n),
+            self.cd_pcie.rst.eq(~pads.rst_n | self.reset),
         ]
 
         if hasattr(pads, "wake_n"):
