@@ -71,6 +71,8 @@ def request_layout(data_width, address_width=32, with_configuration=False):
         ("first_be",         4), # First Dword Byte Enables.
         ("last_be",          4), # Last Dword Byte Enables.
         ("tag",              8), # Request tag.
+        ("tph",              1), # Target processing hint for a Memory Write.
+        ("steering_tag",     8), # Basic TPH steering tag when tph is set.
 
         # Data Stream.
         ("dat", data_width),

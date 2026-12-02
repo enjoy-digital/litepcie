@@ -49,6 +49,38 @@ class DUT(LiteXModule):
 
 @pytest.mark.sim
 class TestDMAWriterEarlyLast(unittest.TestCase):
+    def test_tph_sampled_per_split_request(self):
+        dut = DUT()
+        enable, tag = Signal(), Signal(8)
+        dut.dma_writer.add_tph(enable, tag)
+        out = dut.host.phy.sink
+        headers = []
+
+        def stimulus():
+            driver = DMADriver("dma_writer", dut)
+            yield from driver.set_prog_mode()
+            yield from driver.program_descriptor(buffer_base, 384)
+            yield enable.eq(1)
+            yield tag.eq(0xa7)
+            yield from driver.enable()
+            yield dut.dma_writer.sink.valid.eq(1)
+            src = dut.dma_writer.port.source
+            for cycle in range(250):
+                # Change the inputs mid-packet. Only the next 128-byte split may pick them up.
+                if (yield src.valid):
+                    if (yield src.adr) == buffer_base:
+                        yield tag.eq(0x51)
+                    else:
+                        yield enable.eq(0)
+                yield out.ready.eq(cycle % 4 == 0)
+                if (yield out.valid) and (yield out.ready) and (yield out.first):
+                    headers.append((yield out.dat))
+                yield
+
+        run_simulation(dut, stimulus())
+        self.assertEqual([(h >> 16) & 1 for h in headers], [1, 1, 0])
+        self.assertEqual([(h >> 40) & 0xff for h in headers], [0xa7, 0x51, 0])
+
     def early_last_test(self, packet_lengths, timeout_cycles=4000):
         """Stream packets of ``packet_lengths`` bytes to descriptors of ``descriptor_length``."""
         dut      = DUT()
