@@ -28,7 +28,8 @@ class GW5AFIFOStorage(ModuleTransformer):
 
     The original pointer reserves space immediately. Its CDC publication is
     delayed by one write edge to match the registered memory write grants.
-    Each 32-bit bank has a preserved grant register to bound enable fanout.
+    Each 32-bit bank has a preserved grant register to bound enable fanout,
+    and a preserved read address register to bound read mux select fanout.
     """
     def transform_fragment(self, module, fragment):
         for memory in sorted(list(fragment.specials), key=lambda special: special.duid):
@@ -62,14 +63,18 @@ class GW5AFIFOStorage(ModuleTransformer):
                     grant.attr.update({("syn_preserve", 1), ("syn_keep", 1)})
                     sync += [grant.eq(wr.we & (wr.adr == word)),
                              If(grant, storage[word][low:high].eq(data[low:high]))]
-            address = rd.adr
-            if not rd.async_read:
-                address = Signal.like(rd.adr)
-                statement = address.eq(rd.adr)
-                if rd.re is not None:
-                    statement = If(rd.re, statement)
-                fragment.sync.setdefault(rd.clock.cd, []).append(statement)
-            fragment.comb.append(rd.dat_r.eq(storage[address]))
+            for low in range(0, memory.width, 32):
+                high = min(low + 32, memory.width)
+                address = rd.adr
+                if not rd.async_read:
+                    address = Signal.like(rd.adr, name="read_address")
+                    address.attr.update({("syn_preserve", 1), ("syn_keep", 1)})
+                    statement = address.eq(rd.adr)
+                    if rd.re is not None:
+                        statement = If(rd.re, statement)
+                    fragment.sync.setdefault(rd.clock.cd, []).append(statement)
+                bank = Array(word[low:high] for word in storage)
+                fragment.comb.append(rd.dat_r[low:high].eq(bank[address]))
             fragment.specials.difference_update([memory, *memory.ports])
 
 
