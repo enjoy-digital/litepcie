@@ -146,7 +146,7 @@ class GW5APCIEPHY(LiteXModule):
         # MSI CDC (FPGA --> HOST) ------------------------------------------------------------------
         msi_int_status = Signal()
         msi_req        = Signal()
-        msi_valid_d    = Signal()
+        msi_busy       = Signal()
         if cd == "pcie":
             cfg_msi = self.msi
         else:
@@ -159,9 +159,15 @@ class GW5APCIEPHY(LiteXModule):
             self.comb += self.msi.connect(msi_cdc.sink)
             cfg_msi = msi_cdc.source
 
+        # Pulse req once per MSI and wait for its ack: valid stays high when a second MSI is
+        # already queued behind an acked one, so a rising edge of valid would miss it.
         self.comb += msi_int_status.eq(cfg_msi.valid)
-        self.comb += msi_req.eq(cfg_msi.valid & ~msi_valid_d)
-        self.sync.pcie += msi_valid_d.eq(cfg_msi.valid)
+        self.comb += msi_req.eq(cfg_msi.valid & ~msi_busy)
+        self.sync.pcie += If(cfg_msi.ready,
+            msi_busy.eq(0),
+        ).Elif(msi_req,
+            msi_busy.eq(1),
+        )
 
         # PCIe hard IP -----------------------------------------------------------------------------
 
