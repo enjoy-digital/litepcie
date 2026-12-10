@@ -10,6 +10,10 @@ from shutil import which
 import subprocess
 
 from migen import *
+from migen.fhdl.simplify import MemoryToArray
+from migen.fhdl.decorators import ModuleTransformer
+from migen.fhdl.specials import WRITE_FIRST
+from migen.genlib.cdc import MultiReg
 
 from litex.gen import *
 
@@ -19,6 +23,61 @@ from litex.soc.interconnect.csr import *
 from litepcie.common import *
 from litepcie.phy.common import *
 
+class GW5AFIFOStorage(ModuleTransformer):
+    """Pipeline shallow FIFO writes and publish their pointer after commit.
+
+    The original pointer reserves space immediately. Its CDC publication is
+    delayed by one write edge to match the registered memory write grants.
+    Each 32-bit bank has a preserved grant register to bound enable fanout,
+    and a preserved read address register to bound read mux select fanout.
+    """
+    def transform_fragment(self, module, fragment):
+        for memory in sorted(list(fragment.specials), key=lambda special: special.duid):
+            if not isinstance(memory, Memory):
+                continue
+            writes = [port for port in memory.ports if port.we is not None]
+            reads = [port for port in memory.ports if port.we is None]
+            if not (memory.depth <= 16 and len(writes) == 1 and len(reads) == 1):
+                raise ValueError("FIFO mapping requires a shallow simple dual-port memory")
+            wr, rd = writes[0], reads[0]
+            if wr.we_granularity or memory.init is not None or rd.mode != WRITE_FIRST:
+                raise ValueError("Unsupported FIFO memory mode")
+            publications = [special for special in fragment.specials
+                if isinstance(special, MultiReg) and special.odomain == rd.clock.cd]
+            if len(publications) != 1:
+                raise ValueError("Expected exactly one FIFO write pointer synchronizer")
+            publication = publications[0]
+            committed = Signal.like(publication.i, name="committed_pointer")
+            committed.attr.add("no_retiming")
+            sync = fragment.sync.setdefault(wr.clock.cd, [])
+            sync.append(committed.eq(publication.i))
+            publication.i = committed
+            data = Signal(memory.width, reset_less=True, name="write_data")
+            sync.append(data.eq(wr.dat_w))
+            storage = Array(Signal(memory.width, reset_less=True, name="fifo_word")
+                            for _ in range(memory.depth))
+            for word in range(memory.depth):
+                for low in range(0, memory.width, 32):
+                    high = min(low + 32, memory.width)
+                    grant = Signal(name="write_grant")
+                    grant.attr.update({("syn_preserve", 1), ("syn_keep", 1)})
+                    sync += [grant.eq(wr.we & (wr.adr == word)),
+                             If(grant, storage[word][low:high].eq(data[low:high]))]
+            for low in range(0, memory.width, 32):
+                high = min(low + 32, memory.width)
+                address = rd.adr
+                if not rd.async_read:
+                    address = Signal.like(rd.adr, name="read_address")
+                    address.attr.update({("syn_preserve", 1), ("syn_keep", 1)})
+                    statement = address.eq(rd.adr)
+                    if rd.re is not None:
+                        statement = If(rd.re, statement)
+                    fragment.sync.setdefault(rd.clock.cd, []).append(statement)
+                bank = Array(word[low:high] for word in storage)
+                fragment.comb.append(rd.dat_r[low:high].eq(bank[address]))
+            fragment.specials.difference_update([memory, *memory.ports])
+
+
 # GW5APCIEPHY --------------------------------------------------------------------------------------
 
 class GW5APCIEPHY(LiteXModule):
@@ -26,7 +85,8 @@ class GW5APCIEPHY(LiteXModule):
     qword_aligned = False
 
     def __init__(self, platform, pads, nlanes=1, data_width=256, pcie_data_width=256, cd="sys",
-        bar0_size=0x100000):
+        bar0_size=0x100000, with_config=False, ip_path=None,
+        cdc_with_bram=True, cdc_depth=16, rx_timing_buffers=False, cdc_pipelined=False):
         # Streams ---------------------------------------------------------------------------------
         self.sink   = stream.Endpoint(phy_layout(data_width))
         self.source = stream.Endpoint(phy_layout(data_width))
@@ -71,6 +131,8 @@ class GW5APCIEPHY(LiteXModule):
         ]
 
         # Parameters/Locals ------------------------------------------------------------------------
+        self.ip_path          = os.path.abspath(ip_path) if ip_path else None
+        self.with_config      = with_config
         self.platform         = platform
         self.data_width       = data_width
         self.pcie_data_width  = pcie_data_width
@@ -85,6 +147,7 @@ class GW5APCIEPHY(LiteXModule):
         # # #
 
         self.nlanes = nlanes
+        self.reset = Signal()
 
         assert nlanes in [1, 4]
         assert data_width in [64, 128, 256]
@@ -100,7 +163,7 @@ class GW5APCIEPHY(LiteXModule):
         self.cd_pcie = ClockDomain()
         self.comb += [
             self.cd_pcie.clk.eq(ClockSignal("crg_pcie")),
-            self.cd_pcie.rst.eq(~pads.rst_n),
+            self.cd_pcie.rst.eq(~pads.rst_n | self.reset),
         ]
 
         if hasattr(pads, "wake_n"):
@@ -111,10 +174,16 @@ class GW5APCIEPHY(LiteXModule):
         tl_tx_data       = Signal(pcie_data_width)
         tl_tx_valid      = Signal(8)
 
-        self.tx_datapath = PHYTXDatapath(
+        tx_datapath = PHYTXDatapath(
             core_data_width = data_width,
             pcie_data_width = pcie_data_width,
-            clock_domain    = cd)
+            clock_domain    = cd,
+            cdc_depth       = cdc_depth,
+            with_timing_buffers = cdc_pipelined)
+        # The shallow CDC storage can use registers when BSRAM pulse-width
+        # requirements are more restrictive than the fabric timing limits.
+        self.tx_datapath = GW5AFIFOStorage()(tx_datapath) if cdc_pipelined else (
+            tx_datapath if cdc_with_bram else MemoryToArray()(tx_datapath))
         s_axis_tx = self.tx_datapath.source
         self.comb += [
             self.sink.connect(self.tx_datapath.sink),
@@ -129,10 +198,14 @@ class GW5APCIEPHY(LiteXModule):
         tl_rx_data       = Signal(pcie_data_width)
         tl_rx_valid      = Signal(8)
 
-        self.rx_datapath = PHYRXDatapath(
+        rx_datapath = PHYRXDatapath(
             core_data_width = data_width,
             pcie_data_width = pcie_data_width,
-            clock_domain    = cd)
+            clock_domain    = cd,
+            cdc_depth       = cdc_depth,
+            with_timing_buffers = rx_timing_buffers)
+        self.rx_datapath = GW5AFIFOStorage()(rx_datapath) if cdc_pipelined else (
+            rx_datapath if cdc_with_bram else MemoryToArray()(rx_datapath))
         m_axis_rx = self.rx_datapath.sink
         self.comb += [
             self.rx_datapath.source.connect(self.source),
@@ -146,7 +219,7 @@ class GW5APCIEPHY(LiteXModule):
         # MSI CDC (FPGA --> HOST) ------------------------------------------------------------------
         msi_int_status = Signal()
         msi_req        = Signal()
-        msi_valid_d    = Signal()
+        msi_busy       = Signal()
         if cd == "pcie":
             cfg_msi = self.msi
         else:
@@ -159,9 +232,15 @@ class GW5APCIEPHY(LiteXModule):
             self.comb += self.msi.connect(msi_cdc.sink)
             cfg_msi = msi_cdc.source
 
+        # Pulse req once per MSI and wait for its ack: valid stays high when a second MSI is
+        # already queued behind an acked one, so a rising edge of valid would miss it.
         self.comb += msi_int_status.eq(cfg_msi.valid)
-        self.comb += msi_req.eq(cfg_msi.valid & ~msi_valid_d)
-        self.sync.pcie += msi_valid_d.eq(cfg_msi.valid)
+        self.comb += msi_req.eq(cfg_msi.valid & ~msi_busy)
+        self.sync.pcie += If(cfg_msi.ready,
+            msi_busy.eq(0),
+        ).Elif(msi_req,
+            msi_busy.eq(1),
+        )
 
         # PCIe hard IP -----------------------------------------------------------------------------
 
@@ -248,7 +327,7 @@ class GW5APCIEPHY(LiteXModule):
         src_dir = os.path.join(self.platform.output_dir, "gw5apciephy")
         src_zip = os.path.join(self.platform.output_dir, "gw5apciephy.zip")
         url     = "https://github.com/user-attachments/files/18846086/gw5apciephy.zip"
-        if not os.path.exists(src_dir):
+        if self.ip_path is None and not os.path.exists(src_dir):
             # If zip archive is not available
             if not os.path.exists(src_zip):
                 # Download archive.
@@ -277,7 +356,19 @@ class GW5APCIEPHY(LiteXModule):
             except FileNotFoundError:
                 print("The 'unzip' command is not available. Please install unzip and try again.")
 
-        src_dir = os.path.join(src_dir, f"gw5apciephyx{self.nlanes}")
+        src_dir = self.ip_path or os.path.join(src_dir, f"gw5apciephyx{self.nlanes}")
+
+        if self.with_config:
+            from litepcie.phy.gw5apcieconfig import generate
+            gowin_home = os.environ.get("GOWIN_HOME")
+            if gowin_home is None:
+                gw_sh = which("gw_sh")
+                if gw_sh is None:
+                    raise OSError("Set GOWIN_HOME or add gw_sh to PATH to generate PCIe configuration.")
+                gowin_home = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(gw_sh))))
+            csr_path = generate(gowin_home, os.path.join(src_dir, "gw5apciephy.ipc"),
+                os.path.join(self.platform.output_dir, "gw5apciephy.csr"))
+            self.platform.toolchain.additional_tcl_commands.append("set_csr {" + str(csr_path) + "}")
 
         self.platform.add_source(os.path.join(src_dir, "gw5apciephy.v"))
         self.platform.add_source(os.path.join(src_dir, "pcie_controller", "pcie_controller.v"))
