@@ -63,10 +63,17 @@ class LitePCIeTLPCompletionBuffers(LiteXModule):
         rdport  = mem.get_port(has_re=True)
         self.specials += mem, wrport, rdport
 
+        # Output register (shared by the tags), see Read below.
+        readable = Signal()
+        out_tag  = Signal(tag_bits)
+
         # Write.
         do_write = Signal()
         self.comb += [
-            sink.ready.eq(level[self.sink_tag] != depth),
+            # The word on the output register has left the memory but still occupies its slot (the
+            # read port presents it from there): count it, else a FIFO holding depth words accepts
+            # one more, written over the word presented on source.
+            sink.ready.eq((level[self.sink_tag] + (readable & (out_tag == self.sink_tag))) != depth),
             do_write.eq(sink.valid & sink.ready),
             dat_w.eq(Cat(sink.payload.raw_bits(), sink.first, sink.last)),
             wrport.adr.eq(Cat(produce[self.sink_tag], self.sink_tag)),
@@ -76,8 +83,6 @@ class LitePCIeTLPCompletionBuffers(LiteXModule):
 
         # Read (registered output, refilled from the FIFO of source_tag).
         do_read  = Signal()
-        readable = Signal()
-        out_tag  = Signal(tag_bits)
         self.comb += [
             source.valid.eq(readable & (out_tag == self.source_tag)),
             do_read.eq((level[self.source_tag] != 0) & (~source.valid | source.ready)),
