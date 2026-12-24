@@ -654,6 +654,71 @@ class TestTLPController(unittest.TestCase):
         self._check_completion_buffer_accounts_for_packet_boundary_rounding(
             cmp_bufs_buffered=True)
 
+    def test_shared_completion_buffers_keep_held_word_when_full(self):
+        # A Completion longer than the buffer while the user side stalls: the buffer fills, then
+        # must back-pressure the link and deliver every beat once and in order, as the per-tag FIFOs do.
+        data_width    = 128
+        request_beats = _completion_beats_for(data_width)
+        stall_cycles  = request_beats + 8
+        for cmp_bufs_shared in [False, True]:
+            for cmp_buf_depth in [2, 7, 15]:
+                with self.subTest(cmp_bufs_shared=cmp_bufs_shared, cmp_buf_depth=cmp_buf_depth):
+                    controller = LitePCIeTLPController(
+                        data_width           = data_width,
+                        address_width        = 32,
+                        max_pending_requests = 2,
+                        cmp_bufs_buffered    = True,
+                        cmp_bufs_shared      = cmp_bufs_shared,
+                        cmp_buf_depth        = cmp_buf_depth,
+                    )
+
+                    observed_requests = []
+                    accepted = []
+                    received = []
+
+                    @passive
+                    def monitor_requests():
+                        source = controller.master_out.sink
+                        while True:
+                            yield source.ready.eq(1)
+                            if (yield source.valid) and (yield source.ready):
+                                observed_requests.append((yield source.tag))
+                            yield
+
+                    @passive
+                    def user():
+                        source = controller.master_in.source
+                        cycle = 0
+                        while True:
+                            yield source.ready.eq(int(cycle >= stall_cycles))
+                            yield
+                            if (yield source.valid) and (yield source.ready):
+                                received.append((yield source.dat))
+                            cycle += 1
+
+                    def stim():
+                        yield
+                        yield from self._issue_read_request(
+                            controller, index=0, length_dwords=request_beats * (data_width // 32))
+                        while not observed_requests:
+                            yield
+                        yield from self._push_completion(
+                            controller,
+                            tag      = observed_requests[0],
+                            channel  = 0,
+                            user_id  = 0,
+                            beats    = request_beats,
+                            accepted = accepted,
+                            timeout  = stall_cycles + 2*request_beats,
+                        )
+                        for _ in range(2*request_beats):
+                            yield
+
+                    run_simulation(controller, [stim(), monitor_requests(), user()], vcd_name=None)
+                    self.assertEqual(accepted, list(range(request_beats)))
+                    self.assertEqual(received,
+                        [_completion_word(observed_requests[0], b) for b in range(request_beats)])
+
     def test_shared_completion_buffers_account_for_packet_boundary_rounding(self):
         self._check_completion_buffer_accounts_for_packet_boundary_rounding(
             cmp_bufs_buffered=True, cmp_bufs_shared=True)
