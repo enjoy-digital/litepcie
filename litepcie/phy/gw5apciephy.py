@@ -19,6 +19,124 @@ from litex.soc.interconnect.csr import *
 from litepcie.common import *
 from litepcie.phy.common import *
 
+# GW5A RX Unpacker ---------------------------------------------------------------------------------
+
+class GW5ARXUnpacker(Module):
+    """256-bit TL RX beats to 64-bit words, aware of the Gowin hard IP TLP straddling.
+
+    The hard IP starts a TLP at DW0 or DW4 of a beat: when a TLP ends in the lower half, the next
+    one can start at DW4 of the same beat (sop and eop then both set, eop for the ending TLP).
+    Words without valid DWs are dropped, first is set on the word where a TLP starts and last on
+    the word holding the last DW of the ending TLP.
+    """
+    def __init__(self):
+        self.sink   = sink   = stream.Endpoint(phy_layout(256))
+        self.source = source = stream.Endpoint(phy_layout(64))
+
+        # # #
+
+        nwords    = 4
+        in_packet = Signal()
+        idx       = Signal(2)
+
+        # Words with valid DWs.
+        wv = Signal(nwords)
+        for w in range(nwords):
+            self.comb += wv[w].eq(sink.be[8*w] | sink.be[8*w + 4])
+
+        # Start/end words.
+        straddle = Signal()
+        sop_word = Signal(2)
+        eop_word = Signal(2)
+        self.comb += straddle.eq(in_packet & sink.first & sink.last)
+        first_valid = Signal(2)
+        for w in reversed(range(nwords)):
+            self.comb += If(wv[w], first_valid.eq(w))
+        last_valid_all = Signal(2)
+        last_valid_low = Signal(2)
+        for w in range(nwords):
+            self.comb += If(wv[w], last_valid_all.eq(w))
+        for w in range(nwords//2):
+            self.comb += If(wv[w], last_valid_low.eq(w))
+        self.comb += [
+            If(straddle,
+                sop_word.eq(nwords//2),
+                eop_word.eq(last_valid_low),
+            ).Else(
+                sop_word.eq(first_valid),
+                eop_word.eq(last_valid_all),
+            )
+        ]
+
+        # Next word to emit (>= idx) and whether it is the last one of the beat.
+        emit     = Signal(nwords)
+        cur      = Signal(2)
+        has_cur  = Signal()
+        more     = Signal()
+        for w in range(nwords):
+            self.comb += emit[w].eq(wv[w] & (w >= idx))
+        for w in reversed(range(nwords)):
+            self.comb += If(emit[w], cur.eq(w))
+        self.comb += has_cur.eq(emit != 0)
+        cases = {}
+        for w in range(nwords):
+            cases[w] = more.eq((emit >> (w + 1)) != 0)
+        self.comb += Case(cur, cases)
+
+        words = [sink.dat[64*w:64*(w + 1)] for w in range(nwords)]
+        bes   = [sink.be[8*w:8*(w + 1)]    for w in range(nwords)]
+        self.comb += [
+            source.valid.eq(sink.valid & has_cur),
+            Case(cur, {w: [source.dat.eq(words[w]), source.be.eq(bes[w])] for w in range(nwords)}),
+            source.first.eq(sink.first & (cur == sop_word)),
+            source.last.eq( sink.last  & (cur == eop_word)),
+            sink.ready.eq(~has_cur | (source.ready & ~more)),
+        ]
+        self.sync += [
+            If(source.valid & source.ready & more,
+                idx.eq(cur + 1)
+            ),
+            If(sink.valid & sink.ready,
+                idx.eq(0),
+                If(straddle,
+                    in_packet.eq(1)
+                ).Elif(sink.first & sink.last,
+                    in_packet.eq(0)
+                ).Elif(sink.first,
+                    in_packet.eq(1)
+                ).Elif(sink.last,
+                    in_packet.eq(0)
+                )
+            )
+        ]
+
+# GW5A RX Datapath ---------------------------------------------------------------------------------
+
+class GW5APHYRXDatapath(Module):
+    """256-bit TL RX to 64-bit core data: straddle-aware unpacker (pcie domain), then CDC."""
+    def __init__(self, clock_domain):
+        self.sink   = stream.Endpoint(phy_layout(256))
+        self.source = stream.Endpoint(phy_layout(64))
+
+        # # #
+
+        self.submodules.unpacker = unpacker = ClockDomainsRenamer("pcie")(GW5ARXUnpacker())
+        self.submodules.cdc = cdc = stream.ClockDomainCrossing(
+            layout          = phy_layout(64),
+            cd_from         = "pcie",
+            cd_to           = clock_domain,
+            with_common_rst = True,
+            depth           = 16,
+        )
+        pipe_valid = stream.PipeValid(phy_layout(64))
+        self.submodules.pipe_valid = pipe_valid = ClockDomainsRenamer(clock_domain)(pipe_valid)
+        self.comb += [
+            self.sink.connect(unpacker.sink),
+            unpacker.source.connect(cdc.sink),
+            cdc.source.connect(pipe_valid.sink),
+            pipe_valid.source.connect(self.source),
+        ]
+
 # GW5APCIEPHY --------------------------------------------------------------------------------------
 
 class GW5APCIEPHY(LiteXModule):
@@ -129,10 +247,14 @@ class GW5APCIEPHY(LiteXModule):
         tl_rx_data       = Signal(pcie_data_width)
         tl_rx_valid      = Signal(8)
 
-        self.rx_datapath = PHYRXDatapath(
-            core_data_width = data_width,
-            pcie_data_width = pcie_data_width,
-            clock_domain    = cd)
+        if (pcie_data_width == 256) and (data_width == 64):
+            # The hard IP straddles TLPs (a TLP can start at DW4): unpack them explicitly.
+            self.rx_datapath = GW5APHYRXDatapath(clock_domain=cd)
+        else:
+            self.rx_datapath = PHYRXDatapath(
+                core_data_width = data_width,
+                pcie_data_width = pcie_data_width,
+                clock_domain    = cd)
         m_axis_rx = self.rx_datapath.sink
         self.comb += [
             self.rx_datapath.source.connect(self.source),
