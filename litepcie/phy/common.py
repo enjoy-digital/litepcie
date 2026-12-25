@@ -113,7 +113,11 @@ class PHYTXDatapath(Module):
                 with_common_rst = True,
                 depth           = 16,
             )
-            converter  = stream.StrideConverter(phy_layout(core_data_width), phy_layout(pcie_data_width))
+            # Named data/be so StrideConverter clears the byte enables of the slices it did not
+            # load when a TLP ends before the word is full: they still hold the previous word's.
+            converter  = stream.StrideConverter(
+                [("data", core_data_width), ("be", core_data_width//8)],
+                [("data", pcie_data_width), ("be", pcie_data_width//8)])
             converter  = ClockDomainsRenamer("pcie")(converter)
             pipe_ready = stream.PipeReady(phy_layout(pcie_data_width))
             pipe_ready = ClockDomainsRenamer("pcie")(pipe_ready)
@@ -121,8 +125,10 @@ class PHYTXDatapath(Module):
             self.comb += [
                 sink.connect(pipe_valid.sink),
                 pipe_valid.source.connect(cdc.sink),
-                cdc.source.connect(converter.sink),
-                converter.source.connect(pipe_ready.sink),
+                cdc.source.connect(converter.sink, omit={"dat"}),
+                converter.sink.data.eq(cdc.source.dat),
+                converter.source.connect(pipe_ready.sink, omit={"data"}),
+                pipe_ready.sink.dat.eq(converter.source.data),
                 pipe_ready.source.connect(source),
             ]
 
