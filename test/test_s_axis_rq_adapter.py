@@ -154,7 +154,7 @@ class TestSAxisRQAdapter(unittest.TestCase):
     def test_128_read_single_beat(self):
         dut = SAxisRQAdapter(128)
         data = 0x0123456789ABCDEFFEDCBA9876543210
-        data &= ~(0x3 << 30)  # read
+        data &= ~(0x7 << 29)  # read, 3DW
         data &= ~0x3FF
         data |= 0x010  # dwlen
         tuser = 0b1000
@@ -224,6 +224,102 @@ class TestSAxisRQAdapter(unittest.TestCase):
         self.assertEqual(len(beats), 2)
         self.assertEqual(beats[0], (0xF, 0))
         self.assertEqual(beats[1], (0x1, 1))
+
+    def _run_128_stream(self, tlps, ready=lambda cycle: 1, cycles=64):
+        """Feeds whole TLPs (lists of 128-bit beats) to a 128-bit adapter; returns its output beats."""
+        dut = SAxisRQAdapter(128)
+        beats = []
+        stream = [(beat, i == len(tlp) - 1) for tlp in tlps for i, beat in enumerate(tlp)]
+
+        @passive
+        def monitor():
+            cycle = 0
+            while True:
+                if (yield dut.m_axis_tvalid) and (yield dut.m_axis_tready):
+                    beats.append(((yield dut.m_axis_tdata), (yield dut.m_axis_tkeep), (yield dut.m_axis_tlast)))
+                yield dut.m_axis_tready.eq(ready(cycle))
+                cycle += 1
+                yield
+
+        def stim():
+            yield
+            for beat, last in stream:
+                yield dut.s_axis_tvalid.eq(1)
+                yield dut.s_axis_tdata.eq(beat)
+                yield dut.s_axis_tlast.eq(last)
+                yield dut.s_axis_tkeep.eq(0xFFFF)
+                yield
+                while not (yield dut.s_axis_tready):
+                    yield
+            yield dut.s_axis_tvalid.eq(0)
+            for _ in range(cycles):
+                yield
+
+        run_simulation(dut, [stim(), monitor()], vcd_name=None)
+        return beats
+
+    @staticmethod
+    def _128_tlp(write, is_4dw, addr, payload, tag=0x5a):
+        fmt = (0b010 if write else 0b000) | int(is_4dw)
+        dwlen = len(payload) if write else 4
+        dw0 = dwlen | (fmt << 29)
+        dw1 = 0xFF | (tag << 8) | (0xBEEF << 16)
+        dws = [dw0, dw1] + ([addr >> 32, addr & 0xFFFFFFFF] if is_4dw else [addr & 0xFFFFFFFF])
+        dws += payload
+        dws += [0] * (-len(dws) % 4)
+        return [sum(dws[i + k] << (32*k) for k in range(4)) for i in range(0, len(dws), 4)]
+
+    def test_128_4dw_read(self):
+        addr = 0x10_1234_5670
+        tlp = self._128_tlp(False, True, addr, [])
+        beats = self._run_128_stream([tlp])
+        self.assertEqual(len(beats), 1)
+        out_data, out_keep, out_last = beats[0]
+        self.assertEqual(out_data & ((1 << 64) - 1), addr)
+        self.assertEqual(out_data >> 64, _rq_header(tlp[0], 0))
+        self.assertEqual((out_keep, out_last), (0xF, 1))
+
+    def test_128_4dw_write_unshifted(self):
+        for ndw in [1, 4, 5, 9]:
+            with self.subTest(ndw=ndw):
+                addr = 0x10_8000_0000 | (ndw << 4)
+                payload = [0xA0000000 | i for i in range(ndw)]
+                tlp = self._128_tlp(True, True, addr, payload)
+                beats = self._run_128_stream([tlp], ready=lambda c: c % 3 != 1)
+                self.assertEqual(len(beats), 1 + (ndw + 3) // 4)  # no extra beat
+                self.assertEqual(beats[0][0] & ((1 << 64) - 1), addr)
+                self.assertEqual(beats[0][0] >> 64, _rq_header(tlp[0], 0))
+                self.assertEqual(beats[0][2], 0)
+                got = [b[0] >> (32*k) & 0xFFFFFFFF for b in beats[1:] for k in range(4)]
+                self.assertEqual(got[:ndw], payload)
+                self.assertEqual([b[2] for b in beats[1:]], [0] * ((ndw + 3) // 4 - 1) + [1])
+
+    def test_128_mixed_sequence(self):
+        """3DW and 4DW reads and writes back to back under backpressure, including a 3DW write's
+        extra beat followed by another request."""
+        reqs = [(True, False, 5), (False, True, 0), (True, True, 5), (True, False, 1),
+                (False, False, 0), (True, True, 1), (True, False, 9), (False, True, 0)]
+        tlps, expect = [], []
+        for n, (write, is_4dw, ndw) in enumerate(reqs):
+            addr = (0x10_0000_0000 if is_4dw else 0) | (0x1000 * (n + 1))
+            payload = [0xD0000000 | (n << 8) | i for i in range(ndw)]
+            tlp = self._128_tlp(write, is_4dw, addr, payload, tag=n)
+            tlps.append(tlp)
+            expect.append((tlp, addr, payload))
+        for ready in [lambda c: 1, lambda c: c % 3 != 1, lambda c: c % 4 == 0]:
+            beats = self._run_128_stream(tlps, ready=ready, cycles=128)
+            k = 0
+            for tlp, addr, payload in expect:
+                self.assertEqual(beats[k][0] & ((1 << 64) - 1), addr)
+                self.assertEqual(beats[k][0] >> 64, _rq_header(tlp[0], 0))
+                k += 1
+                got = []
+                while len(got) < len(payload):
+                    got += [beats[k][0] >> (32*j) & 0xFFFFFFFF for j in range(4)]
+                    k += 1
+                self.assertEqual(got[:len(payload)], payload)
+                self.assertEqual(beats[k - 1][2], 1)
+            self.assertEqual(k, len(beats))
 
     def test_256_first_beat_rewrite(self):
         for is_4dw in [False, True]:
