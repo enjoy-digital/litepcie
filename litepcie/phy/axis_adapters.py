@@ -796,6 +796,7 @@ class SAxisRQAdapter(LiteXModule):
 
         if data_width == 128:
             cnt          = Signal(2)
+            is_4dw_l     = Signal()
             tlast_dly_en = Signal()
             tlast_lat    = Signal()
             firstbe_l    = Signal(4)
@@ -805,8 +806,10 @@ class SAxisRQAdapter(LiteXModule):
             tfirst = Signal()
             read   = Signal()
             write  = Signal()
+            is_4dw = Signal()
             self.comb += [
                 tfirst.eq((cnt == 0) & ~tlast_lat),
+                is_4dw.eq(self.s_axis_tdata[29]),
                 read.eq(self.s_axis_tdata[30:32] == 0),
                 write.eq(~read),
             ]
@@ -825,14 +828,19 @@ class SAxisRQAdapter(LiteXModule):
                         cnt.eq(cnt + 1)
                     )
                 ),
+                If(self.s_axis_tvalid & tfirst & ready_ff,
+                    is_4dw_l.eq(is_4dw)
+                ),
+                # A 4DW header fills the first beat, so its payload is not shifted and needs no
+                # extra beat; a 3DW write whose dword count is 1 mod 4 does.
                 If(self.s_axis_tvalid & tfirst & ready_ff & write,
-                    tlast_dly_en.eq(self.s_axis_tdata[0:2] == 1)
+                    tlast_dly_en.eq(~is_4dw & (self.s_axis_tdata[0:2] == 1))
                 ),
                 If(tlast_lat & self.m_axis_tready,
                     tlast_lat.eq(0)
                 ).Elif(self.s_axis_tvalid & self.s_axis_tlast & self.m_axis_tready,
                     If(tfirst,
-                        tlast_lat.eq(write)
+                        tlast_lat.eq(write & ~is_4dw)
                     ).Else(
                         tlast_lat.eq(tlast_dly_en)
                     )
@@ -851,9 +859,15 @@ class SAxisRQAdapter(LiteXModule):
             self.comb += [
                 self.m_axis_tlast.eq(Mux(tfirst, read, Mux(tlast_dly_en, tlast_lat, self.s_axis_tlast))),
                 self.m_axis_tvalid.eq(self.s_axis_tvalid | tlast_lat),
+                # 3DW (cfg, 32b mem): DW2 = address, DW3 = first payload dword (carried over).
+                # 4DW (64b mem): DW2 = address high, DW3 = address low, payload from the next beat.
                 self.m_axis_tdata.eq(Mux(tfirst,
-                    Cat(self.s_axis_tdata[64:96], C(0, 32), tdata_header),
-                    Cat(tdata_l, self.s_axis_tdata[0:96]))),
+                    Mux(is_4dw,
+                        Cat(self.s_axis_tdata[96:128], self.s_axis_tdata[64:96], tdata_header),
+                        Cat(self.s_axis_tdata[64:96],  C(0, 32),                 tdata_header)),
+                    Mux(is_4dw_l,
+                        self.s_axis_tdata,
+                        Cat(tdata_l, self.s_axis_tdata[0:96])))),
                 self.m_axis_tkeep.eq(Mux(tlast_lat, C(0b0001, 4), C(0b1111, 4))),
                 self.m_axis_tuser.eq(Cat(
                     Mux(tfirst, Cat(firstbe, lastbe), Cat(firstbe_l, lastbe_l)),
