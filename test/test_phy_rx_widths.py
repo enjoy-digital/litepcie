@@ -9,7 +9,7 @@ from litepcie.phy.common import PHYRXDatapath
 
 
 @pytest.mark.parametrize("phy_width", [128, 256, 512])
-@pytest.mark.parametrize("core_width", [128, 256, 512])
+@pytest.mark.parametrize("core_width", [64, 128, 256, 512])
 def test_rx_width_conversion(phy_width, core_width):
     dut = PHYRXDatapath(core_width, phy_width, "sys")
     dut.clock_domains.cd_sys = ClockDomain("sys")
@@ -48,6 +48,7 @@ def test_rx_width_conversion(phy_width, core_width):
             if (yield dut.source.valid) and (yield dut.source.ready):
                 data = (yield dut.source.dat)
                 be = (yield dut.source.be)
+                assert be, "beat with no byte enabled"
                 assert bool((yield dut.source.first)) == (not packet)
                 packet.extend((data >> (32 * lane)) & 0xffffffff for lane in range(core_width // 32)
                               if be & (15 << (4 * lane)))

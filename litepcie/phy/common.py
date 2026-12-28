@@ -186,6 +186,26 @@ class PHYRX128BAligner(Module):
 
 # RX Datapath --------------------------------------------------------------------------------------
 
+class PHYStrideConverter(Module):
+    """stream.StrideConverter on phy_layout endpoints. LiteX handles byte enables only on a "data"
+    payload (ending a narrowed packet at its last slice holding data), so the payload is renamed
+    around it."""
+    def __init__(self, sink_data_width, source_data_width):
+        self.sink   = sink   = stream.Endpoint(phy_layout(sink_data_width))
+        self.source = source = stream.Endpoint(phy_layout(source_data_width))
+
+        # # #
+
+        self.submodules.converter = converter = stream.StrideConverter(
+            [("data", sink_data_width), ("be", sink_data_width//8)],
+            [("data", source_data_width), ("be", source_data_width//8)])
+        self.comb += [
+            sink.connect(converter.sink, omit={"dat"}),
+            converter.sink.data.eq(sink.dat),
+            converter.source.connect(source, omit={"data"}),
+            source.dat.eq(converter.source.data),
+        ]
+
 class PHYRXDatapath(Module):
     def __init__(self, core_data_width, pcie_data_width, clock_domain, with_aligner=False):
         self.sink   = sink   = stream.Endpoint(phy_layout(pcie_data_width))
@@ -205,7 +225,7 @@ class PHYRXDatapath(Module):
         else:
             pipe_ready = stream.PipeReady(phy_layout(pcie_data_width))
             pipe_ready = ClockDomainsRenamer("pcie")(pipe_ready)
-            converter  = stream.StrideConverter(phy_layout(pcie_data_width), phy_layout(core_data_width))
+            converter  = PHYStrideConverter(pcie_data_width, core_data_width)
             converter  = ClockDomainsRenamer("pcie")(converter)
             cdc        = stream.ClockDomainCrossing(
                 layout          = phy_layout(core_data_width),
