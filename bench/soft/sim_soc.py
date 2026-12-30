@@ -263,12 +263,43 @@ class HostModel(LiteXModule):
             Display("[%08d] host memory: word %d: source %08x, destination %08x", timer, cmp_index, cmp_a.dat_r, cmp_b.dat_r)
         )
 
+# ECRC Inserter ------------------------------------------------------------------------------------
+
+class ECRCInserter(LiteXModule):
+    """TLPs of the root with TD set and a Digest appended, as from a Root Port with ECRC generation. The
+    Digest isn't the TLP's ECRC: the endpoint doesn't check it. Not for 8.0 GT/s: the Data Link Layer behind
+    takes the TLP's length from the header."""
+    def __init__(self):
+        self.sink   = sink   = stream.Endpoint([("data", 32)])
+        self.source = source = stream.Endpoint([("data", 32)])
+
+        # # #
+
+        first  = Signal(reset=1)
+        digest = Signal()
+        self.comb += [
+            If(digest,
+                source.valid.eq(1),
+                source.last.eq(1),
+                source.data.eq(0xecececec),
+            ).Else(
+                sink.connect(source, omit={"last"}),
+                If(first,
+                    source.data[23].eq(1)
+                )
+            )
+        ]
+        self.sync += If(source.valid & source.ready,
+            first.eq(digest),
+            digest.eq(sink.last & ~digest),
+        )
+
 # SoC ----------------------------------------------------------------------------------------------
 
 class SoftPHYSoCSim(SoCMini):
     mem_map = {"csr": 0x00000000}
 
-    def __init__(self, csrs=None, dma_size=1024, dma_buffers=4, mps=256, timer_scale=100, ts1_min=64, max_cycles=2**24, nlanes=1, dead_lanes=0, full_rate=False, gen3=False, mmio_reads=0, speed_down_at=0, sys_clk_freq=125e6):
+    def __init__(self, csrs=None, dma_size=1024, dma_buffers=4, mps=256, timer_scale=100, ts1_min=64, max_cycles=2**24, nlanes=1, dead_lanes=0, full_rate=False, gen3=False, mmio_reads=0, speed_down_at=0, sys_clk_freq=125e6, ecrc=False):
         # sys_clk_freq != 125 MHz: "pcie_link" (125 MHz) is an independent clock instead of sys.
         link_freq        = int(125e6)
         sys_clk_freq     = int(sys_clk_freq)
@@ -388,7 +419,14 @@ class SoftPHYSoCSim(SoCMini):
             root_tx_sink, root_rx_source = root_tx.sink, root_rx.source
         else:
             root_tx_sink, root_rx_source = root_dll.sink, root_dll.source
-        self.tx_arbiter = ClockDomainsRenamer("pcie_link")(TLPArbiter([host.source, port.sink], root_tx_sink))
+        tx_sources = [host.source, port.sink]
+        if ecrc:
+            self.ecrc_inserter = ClockDomainsRenamer("pcie_link")(ECRCInserter())
+            self.comb += self.ecrc_inserter.source.connect(root_tx_sink)
+            root_tx_sink = self.ecrc_inserter.sink
+            # The script first: the Digest cycles would let the Completions of a running DMA starve it.
+            tx_sources.reverse()
+        self.tx_arbiter = ClockDomainsRenamer("pcie_link")(TLPArbiter(tx_sources, root_tx_sink))
         rx = root_rx_source
         rx_is_cpl = Signal()
         rx_cpl_r  = Signal()
@@ -529,6 +567,7 @@ def main():
     parser.add_argument("--full-rate",   action="store_true", help="Lanes at the 5.0 GT/s rate.")
     parser.add_argument("--gen3",        action="store_true", help="Speed change to 8.0 GT/s.")
     parser.add_argument("--mps",         default=256,  type=int, help="Max Payload Size (128, 256, 512).")
+    parser.add_argument("--ecrc",        action="store_true",   help="TLPs of the root with a Digest (ECRC).")
     parser.add_argument("--mmio-reads",  default=0,    type=int, help="BAR0 reads while the DMA runs.")
     parser.add_argument("--speed-down-at", default=0,  type=int, help="With --gen3: speed change down to 2.5 GT/s at this cycle (0: none).")
     parser.add_argument("--timer-scale", default=100,  type=int, help="LTSSM timers scale.")
@@ -553,6 +592,7 @@ def main():
         ts1_min     = args.ts1_min,
         max_cycles  = args.max_cycles,
         sys_clk_freq = args.sys_clk_freq,
+        ecrc         = args.ecrc,
     )
     if args.sys_clk_freq == 125e6:
         sim_config = SimConfig(default_clk="sys_clk")
