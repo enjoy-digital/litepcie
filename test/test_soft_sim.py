@@ -186,6 +186,18 @@ class TestSoftSim(unittest.TestCase):
                     "--dma-buffers", "2", script="sim_soc.py")
                 self.assertIn("SIM OK", output)
 
+    def test_soc_ecrc(self):
+        # TLPs of the root with a Digest, as with ECRC generation enabled on a Root Port: configuration and
+        # register writes, and the Completions of the DMA Reader, on 1 and 2 DWs per cycle. Not at 8.0 GT/s: the
+        # root's framer takes the STP Token's length from the header, without the Digest.
+        for nlanes in [1, 2]:
+            with self.subTest(nlanes=nlanes):
+                output = self.run_sim(f"soc_ecrc_{nlanes}", "--ecrc", "--nlanes", str(nlanes), "--full-rate",
+                    "--dma-size", "4096", "--dma-buffers", "2", script="sim_soc.py")
+                self.assertIn("SIM OK", output)
+                self.assertNotIn("host memory:", output)
+                self.assertRegex(output, r"replays +0/ +0, receiver errors +0/ +0")
+
     def test_soc_gen3(self):
         # LitePCIe SoC on SoftPCIEPHY at 8.0 GT/s (2 DWs per lane: 64, 128 and 512-bit LitePCIe data paths): speed
         # change by the root before the enumeration, DMA loopback through the host model.

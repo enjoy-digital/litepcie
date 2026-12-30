@@ -24,7 +24,7 @@ from litepcie.phy.soft.dll.core   import DataLinkLayer
 from litepcie.phy.soft.tl.core    import SoftTransactionLayer
 from litepcie.phy.soft.tl.wide   import WideTransactionLayer, WideTXAdapter, WideRXAdapter
 from litepcie.phy.soft.lanes     import PCIeMultiLanePhysicalLayer
-from litepcie.phy.soft.tl.adapter import TXAdapter, RXAdapter
+from litepcie.phy.soft.tl.adapter import TXAdapter, RXAdapter, ECRCStripper
 
 # SoftPCIEPHY --------------------------------------------------------------------------------------
 
@@ -163,14 +163,17 @@ class SoftPCIEPHY(LiteXModule, AutoCSR):
                     link_width_cases[w] = link_width.eq(log2_int(w))
             self.comb += Case(phy.width, link_width_cases)
             self.specials += MultiReg(link_width, self._link_status.fields.width, "sys")
+        # The Digest (ECRC) some Root Ports append is removed ahead of the Transaction Layer.
+        self.ecrc = ecrc = ClockDomainsRenamer("pcie")(ECRCStripper(ndw if wide else 1))
         self.comb += [
             # TLPs held in the Data Link Layer buffers while "pcie" is in reset.
-            tl.sink.valid.eq(dll.source.valid & ~pcie_rst),
-            tl.sink.first.eq(dll.source.first),
-            tl.sink.last.eq(dll.source.last),
-            tl.sink.data.eq(dll.source.data),
-            *([tl.sink.dws.eq(dll.source.dws), dll.sink.dws.eq(tl.source.dws)] if wide else []),
-            dll.source.ready.eq(tl.sink.ready & ~pcie_rst),
+            ecrc.sink.valid.eq(dll.source.valid & ~pcie_rst),
+            ecrc.sink.first.eq(dll.source.first),
+            ecrc.sink.last.eq(dll.source.last),
+            ecrc.sink.data.eq(dll.source.data),
+            *([ecrc.sink.dws.eq(dll.source.dws), dll.sink.dws.eq(tl.source.dws)] if wide else []),
+            dll.source.ready.eq(ecrc.sink.ready & ~pcie_rst),
+            ecrc.source.connect(tl.sink),
             dll.sink.valid.eq(tl.source.valid & ~pcie_rst),
             dll.sink.first.eq(tl.source.first),
             dll.sink.last.eq(tl.source.last),

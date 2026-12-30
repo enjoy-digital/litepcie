@@ -21,6 +21,72 @@ from litepcie.common import phy_layout
 def swap_dw(dw):
     return Cat(dw[24:32], dw[16:24], dw[8:16], dw[0:8])
 
+# ECRC Stripper ------------------------------------------------------------------------------------
+
+class ECRCStripper(LiteXModule):
+    """Removes the TLP Digest (ECRC) of received TLPs.
+
+    A receiver without ECRC checking has to accept TLPs with TD set and ignore their Digest (2.2.3, 2.7.1); Root
+    Ports with ECRC generation enabled (ex: IBM POWER9) set it on their Requests and Completions. The TLP ends
+    after the DWs its header announces, TD is cleared and the DWs past the end are dropped. TLPs without TD
+    pass unchanged. ``ndw``: DWs per beat (1: "data" only, else "data" and "dws", the number of valid DWs).
+    """
+    def __init__(self, ndw=1):
+        layout = [("data", 32*ndw)] + ([("dws", bits_for(ndw))] if ndw > 1 else [])
+        self.sink   = sink   = stream.Endpoint(layout)
+        self.source = source = stream.Endpoint(layout)
+
+        # # #
+
+        # Header of the first beat: byte 0 on bits 7:0.
+        fmt    = sink.data[5:8]
+        td     = sink.data[23]
+        length = Cat(sink.data[24:32], sink.data[16:18])
+
+        first  = Signal(reset=1) # The next beat is the first of a TLP.
+        strip  = Signal()        # The current TLP has a Digest.
+        drop   = Signal()        # Discarding the beats after its last DW.
+        left   = Signal(11)      # DWs left, current beat included.
+        remain = Signal(11)
+        total  = Signal(11)
+        end    = Signal()
+        active = Signal()
+        self.comb += [
+            total.eq(Mux(fmt[0], 4, 3) + Mux(fmt[1], Cat(length, length == 0), 0)), # Length 0: 1024 DWs.
+            remain.eq(Mux(first, total, left)),
+            active.eq(Mux(first, td, strip)),
+            end.eq(remain <= ndw),
+            sink.connect(source),
+            If(active,
+                source.last.eq(sink.last | end),
+                If(first,
+                    source.data[23].eq(0)
+                )
+            ),
+            If(drop,
+                source.valid.eq(0),
+                sink.ready.eq(1)
+            )
+        ]
+        if ndw > 1:
+            self.comb += If(active & end, source.dws.eq(remain[:len(source.dws)]))
+        self.sync += [
+            If(sink.valid & sink.ready,
+                first.eq(sink.last),
+                If(first,
+                    strip.eq(td)
+                ),
+                If(active,
+                    left.eq(remain - ndw)
+                ),
+                If(sink.last,
+                    drop.eq(0)
+                ).Elif(active & end,
+                    drop.eq(1)
+                )
+            )
+        ]
+
 # TX Adapter ---------------------------------------------------------------------------------------
 
 class TXAdapter(LiteXModule):
