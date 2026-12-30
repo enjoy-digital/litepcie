@@ -193,7 +193,8 @@ class SoftPCIEPHY(LiteXModule, AutoCSR):
         ]
 
         # MSI --------------------------------------------------------------------------------------
-        self.msi_cdc = msi_cdc = stream.ClockDomainCrossing(msi_layout(), cd_from=cd, cd_to="pcie")
+        self.msi_cdc = msi_cdc = stream.ClockDomainCrossing(msi_layout(), cd_from=cd, cd_to="pcie",
+            with_common_rst = True, with_source_rst_gating = True) # No old MSI after a link reset.
         self.comb += [
             self.msi.connect(msi_cdc.sink),
             msi_cdc.source.connect(tl.msi),
