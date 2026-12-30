@@ -111,6 +111,7 @@ class PHYTXDatapath(Module):
                 cd_from         = clock_domain,
                 cd_to           = "pcie",
                 with_common_rst = True,
+                with_source_rst_gating = True, # No old data to the side that is not in reset.
                 depth           = 16,
             )
             converter  = stream.StrideConverter(phy_layout(core_data_width), phy_layout(pcie_data_width))
@@ -212,6 +213,7 @@ class PHYRXDatapath(Module):
                 cd_from         = "pcie",
                 cd_to           = clock_domain,
                 with_common_rst = True,
+                with_source_rst_gating = True, # No old data to the side that is not in reset.
                 depth           = 16,
             )
             pipe_valid = stream.PipeValid(phy_layout(core_data_width))
