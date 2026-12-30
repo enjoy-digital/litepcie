@@ -371,11 +371,11 @@ remains is required: the PM capability (mandatory for a PCIe function, D0/D3hot 
 PME), EIOS and Electrical Idle detection (Recovery and link down, not low power states). The
 `RXLPM_*` transceiver attributes are unrelated: LPM is the GTP's only receive equalizer.
 
-Known limitations of the Transaction Layer glue: no MSI-X, no BAR/Memory Space Enable decoding
-(LitePCIe masks the address), no PME_TO_Ack (a host waiting for it at shutdown times out), and an
-NP-starved request blocks the TLPs behind it (single transmit queue). The DLL timers are fixed
-values not yet checked against the specification tables. Receiver detection is stubbed (always
-present), Electrical Idle comes from the GTP detector.
+Known limitations of the Transaction Layer glue: no MSI-X, no BAR/Memory Space Enable decoding (LitePCIe
+masks the address), no ECRC (the Digest of received TLPs is discarded unchecked), no PME_TO_Ack (a host
+waiting for it at shutdown times out), and an NP-starved request blocks the TLPs behind it (single transmit
+queue). The DLL timers are fixed values not yet checked against the specification tables. Receiver detection
+is stubbed (always present), Electrical Idle comes from the GTP detector.
 
 ## Bring-up on the YPCB-00338-1P1
 

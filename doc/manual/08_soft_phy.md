@@ -77,6 +77,9 @@ The files are in `litepcie/phy/soft/`. The transaction layer glue does what a ha
 its data link layer. It answers the configuration requests and sends the MSIs itself, and passes
 the other TLPs to the core unchanged.
 
+Some root ports append a digest, the ECRC, to the TLPs they send. The glue removes it without
+checking it, as a receiver without ECRC checking has to. The module is `ECRCStripper`.
+
 The configuration space advertises the power management, MSI and PCI Express capabilities, and the
 Secondary PCI Express capability at 8.0 GT/s. The rest of the endpoint behaviour is the core's.
 
@@ -338,6 +341,7 @@ The points below are the known gaps; `doc/softphy.md` tracks them with the statu
 - Receiver detection is stubbed on the Xilinx adapters: a partner is always present. The ECP5 adapter detects the receiver.
 - The ECP5 adapter is Gen1 and x1 only, and was tested with one host.
 - A blocked non-posted request blocks the TLPs behind it: there is a single transmit queue.
+- ECRC is neither checked nor generated: the digest of received TLPs is discarded.
 - The data link layer timers are fixed values, not yet checked against the specification tables.
 - Artix-7 GTP not run on hardware; the GTY runs at x1 only at 2.5 and 5.0 GT/s.
 
